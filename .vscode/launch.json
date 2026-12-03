@@ -6,6 +6,10 @@
             "request": "launch",
             "module": "src.main",
             "cwd": "${workspaceFolder}/",
+            // Always the repo venv (it has the editable lib/ client installed), not
+            // whichever interpreter VS Code happens to have selected.
+            "python": "${workspaceFolder}/venv/bin/python",
+            "windows": { "python": "${workspaceFolder}/venv/Scripts/python.exe" },
         },
         {
             "name": "Loopback Test",
@@ -14,6 +18,10 @@
             "module": "src.main",
             "args": ["--loopback-test"],
             "cwd": "${workspaceFolder}/",
+            // Always the repo venv (it has the editable lib/ client installed), not
+            // whichever interpreter VS Code happens to have selected.
+            "python": "${workspaceFolder}/venv/bin/python",
+            "windows": { "python": "${workspaceFolder}/venv/Scripts/python.exe" },
         },
         {
             "name": "Mirror Test",
@@ -22,6 +30,10 @@
             "module": "src.main",
             "args": ["--mirror-test"],
             "cwd": "${workspaceFolder}/",
+            // Always the repo venv (it has the editable lib/ client installed), not
+            // whichever interpreter VS Code happens to have selected.
+            "python": "${workspaceFolder}/venv/bin/python",
+            "windows": { "python": "${workspaceFolder}/venv/Scripts/python.exe" },
         },
         {
             "name": "Play Test",
@@ -30,6 +42,10 @@
             "module": "src.main",
             "args": ["--play-test"],
             "cwd": "${workspaceFolder}/",
+            // Always the repo venv (it has the editable lib/ client installed), not
+            // whichever interpreter VS Code happens to have selected.
+            "python": "${workspaceFolder}/venv/bin/python",
+            "windows": { "python": "${workspaceFolder}/venv/Scripts/python.exe" },
         }
     ]
 }

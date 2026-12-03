@@ -5,7 +5,8 @@ import string
 import logging
 import threading
 import time
-from typing import Dict, Set, Tuple, List, Optional
+from dataclasses import dataclass
+from typing import Callable, Dict, Set, Tuple, List, Optional
 from datetime import datetime, timezone, timedelta
 from pydantic import ValidationError
 from pathlib import Path
@@ -486,6 +487,98 @@ class _DeviceStateFold:
         return out
 
 
+@dataclass
+class SnapshotIndex:
+    """One device's seek keyframe index (see build_snapshot_indexes)."""
+
+    # (snapshot_time_s, byte_offset_of_first_frame_at/after_it, snapshot_observations)
+    snapshots: List[Tuple[float, int, List[ShdrObservation]]]
+    # Dataset timestamp of in-pass offset 0 (the first frame after the probe).
+    pass_frame_start: Optional[datetime]
+    # Total playback span in seconds (dataset_duration).
+    duration: float
+
+
+class ScanCancelled(Exception):
+    """build_snapshot_indexes stopped early because ``should_stop`` returned True."""
+
+
+def build_snapshot_indexes(
+    file_path: str,
+    device_names: List[str],
+    interval_s: float,
+    should_stop: Optional[Callable[[], bool]] = None,
+    progress: Optional[Callable[[float], None]] = None,
+) -> Dict[str, SnapshotIndex]:
+    """Pre-scan a RawMTConnect-v0.1 dataset once and build the seek keyframe index
+    of every device in ``device_names``.
+
+    Each frame's XML is parsed once, and every observation is folded into its
+    device's running state; a full-state snapshot of each device is recorded every
+    ``interval_s`` of dataset time. Each snapshot entry is (snapshot_time_s,
+    byte_offset_of_first_frame_at/after_it, snapshot_observations); the snapshot
+    is the state strictly before that frame, so a seek emits it and then replays
+    the remaining deltas (at most ``interval_s``) to the target.
+
+    Parsing dominates the cost (tens of seconds per GB), so one shared pass keeps
+    an N-device playback's start-up at the cost of one scan instead of N.
+    ``should_stop`` is polled between frames (raising ScanCancelled when it returns
+    True), and ``progress`` receives the fraction of the file read so far."""
+    names = list(dict.fromkeys(device_names))
+    folds = {name: _DeviceStateFold() for name in names}
+    snapshots: Dict[str, List[Tuple[float, int, List[ShdrObservation]]]] = {n: [] for n in names}
+    file_size = max(os.path.getsize(file_path), 1)
+    duration = dataset_duration(file_path)
+
+    reader = DatasetReader("RawMTConnect-v0.1")
+    reader.open(file_path)
+    try:
+        probe = MtConnectClientFrame.model_validate(reader.read().payload)
+        if probe.type != "probe":
+            raise Exception("Invalid data frame type")
+        next_snap = interval_s
+        pass_frame_start: Optional[datetime] = None
+        frames = 0
+        while not reader.is_finished:
+            if should_stop is not None and should_stop():
+                raise ScanCancelled()
+            byte_offset = reader.next_offset
+            data_frame = reader.read()
+            if pass_frame_start is None:
+                pass_frame_start = data_frame.timestamp
+            off = (data_frame.timestamp - pass_frame_start).total_seconds()
+            while off >= next_snap:
+                for name in names:
+                    snapshots[name].append((next_snap, byte_offset, folds[name].snapshot()))
+                next_snap += interval_s
+            frame = MtConnectClientFrame.model_validate(data_frame.payload)
+            seen: Set[str] = set()
+            for stream in frame.parse_device_streams():
+                # Like MtConnectDatasetReader.read: only a device's first stream counts.
+                fold = folds.get(stream.name)
+                if fold is None or stream.name in seen:
+                    continue
+                seen.add(stream.name)
+                for o in stream.observations:
+                    fold.apply(XmlToShdrConverter.parse_observation(o))
+            frames += 1
+            if progress is not None and frames % 500 == 0 and reader.next_offset is not None:
+                progress(min(reader.next_offset / file_size, 1.0))
+    finally:
+        if reader.is_open:
+            reader.close()
+    if progress is not None:
+        progress(1.0)
+    logger.debug(
+        "Built %d seek snapshot(s) at %.0fs spacing for %d device(s)",
+        len(snapshots[names[0]]) if names else 0, interval_s, len(names),
+    )
+    return {
+        name: SnapshotIndex(snapshots[name], pass_frame_start, duration)
+        for name in names
+    }
+
+
 class MtConnectDatasetPlayer:
 
     def __init__(self, host: str = "127.0.0.1", port: int = 7878, re_timestamp: bool = True, loop: bool = True, thread_name: str = "dataset-player", snapshot_interval_s: float = 15.0):
@@ -646,7 +739,14 @@ class MtConnectDatasetPlayer:
         with self._seek_lock:
             self._seek_target = target
 
-    def open(self, file_path: str, device_name: str, autoplay: bool = True) -> "MtConnectDatasetPlayer":
+    def open(self, file_path: str, device_name: str, autoplay: bool = True,
+             snapshot_index: Optional["SnapshotIndex"] = None) -> "MtConnectDatasetPlayer":
+        """Open ``device_name``'s stream of ``file_path`` and bind its SHDR adapter.
+
+        ``snapshot_index`` is this device's entry from ``build_snapshot_indexes``,
+        built with this player's snapshot interval. Pass it when several players
+        share one dataset, so the file is pre-scanned once for all of them rather
+        than once per player; when omitted, open() builds the index itself."""
         if not isinstance(file_path, str):
             raise TypeError("file_path must be a str")
         
@@ -661,11 +761,16 @@ class MtConnectDatasetPlayer:
 
         self._file_path = file_path
         self._device_name = device_name
-        self._duration = dataset_duration(file_path)
 
-        # Build the seek keyframe index (one pre-scan pass over this device's frames)
-        # so a later scrub replays only from the nearest snapshot, not from the top.
-        self._build_snapshot_index()
+        # The seek keyframe index (one pre-scan pass over the dataset) lets a later
+        # scrub replay only from the nearest snapshot, not from the top.
+        if snapshot_index is None:
+            self._duration = dataset_duration(file_path)
+            self._build_snapshot_index()
+        else:
+            self._duration = snapshot_index.duration
+            self._snapshots = snapshot_index.snapshots
+            self._pass_frame_start = snapshot_index.pass_frame_start
 
         self._reader = MtConnectDatasetReader(device_name).open(file_path)
         self._adapter = ShdrAdapter(
@@ -682,38 +787,12 @@ class MtConnectDatasetPlayer:
         return self
 
     def _build_snapshot_index(self) -> None:
-        """One pre-scan pass: fold every observation into running device state and
-        record a full-state snapshot every ``_snapshot_interval_s`` of dataset time.
-        Each entry is (snapshot_time_s, byte_offset_of_first_frame_at/after_it,
-        snapshot_observations); the snapshot is the state strictly before that frame,
-        so a seek emits it then replays the ≤interval remaining deltas to the target."""
-        reader = MtConnectDatasetReader(self._device_name).open(self._file_path)
-        try:
-            reader.read_probe_device_model()  # consume the probe/device-model frame
-            fold = _DeviceStateFold()
-            snapshots: List[Tuple[float, int, List[ShdrObservation]]] = []
-            interval = self._snapshot_interval_s
-            next_snap = interval
-            pass_frame_start: Optional[datetime] = None
-            while not reader.is_finished:
-                byte_offset = reader.next_offset
-                frame_timestamp, obs_list = reader.read()
-                if pass_frame_start is None:
-                    pass_frame_start = frame_timestamp
-                off = (frame_timestamp - pass_frame_start).total_seconds()
-                while off >= next_snap:
-                    snapshots.append((next_snap, byte_offset, fold.snapshot()))
-                    next_snap += interval
-                for o in obs_list:
-                    fold.apply(o)
-            self._snapshots = snapshots
-            self._pass_frame_start = pass_frame_start
-            logger.debug(
-                "Built %d seek snapshot(s) at %.0fs spacing for '%s'",
-                len(snapshots), interval, self._device_name,
-            )
-        finally:
-            reader.close()
+        """Build this player's seek keyframe index (see build_snapshot_indexes)."""
+        index = build_snapshot_indexes(
+            self._file_path, [self._device_name], self._snapshot_interval_s
+        )[self._device_name]
+        self._snapshots = index.snapshots
+        self._pass_frame_start = index.pass_frame_start
     
     def play(self) -> None:
         if self._reader is None or self._adapter is None:

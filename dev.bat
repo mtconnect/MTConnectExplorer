@@ -39,13 +39,11 @@ IF NOT EXIST "venv" (
 )
 
 echo Updating venv...
-.\venv\Scripts\pip.exe install -Ur requirements-src.txt || (
+.\venv\Scripts\pip.exe install -Ur requirements.txt || (
     echo Error: Could not update venv requirements
     pause
     exit /b %ERRORLEVEL%
 )
-:: Exclude the editable lib install - its machine-specific path doesn't belong in the lockfile
-.\venv\Scripts\pip.exe freeze --exclude mtconnect-explorer-client > requirements.txt
 echo Updated venv
 
 echo Dev completed successfully

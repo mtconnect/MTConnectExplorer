@@ -203,7 +203,11 @@ def _scrub_fragment(sid: str, looping: bool, re_timestamp: bool) -> None:
         )
     caption = f"{_fmt_time(display)} / {_fmt_time(duration)}"
     if not running:
-        caption += "  ·  starting…"
+        indexing = getattr(prog, "indexing", None)
+        if indexing is not None and indexing < 1.0:
+            caption += f"  ·  starting… indexing dataset {indexing:.0%}"
+        else:
+            caption += "  ·  starting…"
     elif paused:
         caption += "  ·  paused"
     elif not re_timestamp:

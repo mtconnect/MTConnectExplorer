@@ -108,7 +108,7 @@ jobs:
       - name: Set up venv
         run: |
           python -m venv venv
-          venv/bin/pip install -Ur requirements-src.txt
+          venv/bin/pip install -Ur requirements.txt
       - name: Run pytest
         run: venv/bin/python -m pytest tests -q
 

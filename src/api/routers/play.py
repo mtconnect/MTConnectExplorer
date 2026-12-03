@@ -66,6 +66,7 @@ def progress(session_id: str) -> PlayProgress:
         looping=p["looping"],
         paused=p.get("paused", False),
         position=p.get("position"),
+        indexing=p.get("indexing"),
         server_time=datetime.now(timezone.utc),
     )
 
