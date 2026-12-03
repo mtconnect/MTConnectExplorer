@@ -11,7 +11,7 @@ pip install <path-to>/mtconnect_explorer_client-*.whl
 ```
 
 (Development installs use `pip install -e ./lib` from the repo root — wired automatically
-by `dev.bat` / `make` via `requirements-src.txt`.)
+by `dev.bat` / `make` via `requirements.txt`.)
 
 ## Usage
 

@@ -14,7 +14,7 @@ from mtconnect_explorer_client.schemas import (
 )
 
 from src.agent import Agent, AgentAdapter, AgentConfig
-from src.converter import MtConnectDatasetPlayer
+from src.converter import MtConnectDatasetPlayer, ScanCancelled, build_snapshot_indexes
 
 from typing import Any, Dict
 
@@ -43,6 +43,35 @@ def play_worker(cfg: PlayWorkerConfig, ctx: WorkerContext) -> None:
     agent: Optional[Agent] = None
     players: List[MtConnectDatasetPlayer] = []
     try:
+        # Pre-scan the dataset once for every device's seek index: parsing is the
+        # slow part (tens of seconds per GB), so one shared pass instead of one per
+        # player keeps an N-device start-up at the cost of a single scan.
+        _log.info("indexing dataset for %d device(s)...", len(create.devices))
+        last_pct = [-1]
+
+        def report(fraction: float) -> None:
+            # Publish every whole percent for the scrub-bar caption (GET .../progress
+            # `indexing`); log only every 10% so the log pane stays readable.
+            pct = int(fraction * 100)
+            if pct > last_pct[0]:
+                if pct // 10 > last_pct[0] // 10:
+                    _log.info("indexing dataset: %d%%", pct // 10 * 10)
+                last_pct[0] = pct
+                ctx.set_status("starting", detail={"indexing": pct / 100})
+
+        report(0.0)  # show 0% at once; the scan's first report comes after 500 frames
+        try:
+            indexes = build_snapshot_indexes(
+                cfg.dataset_path,
+                [d.device_name for d in create.devices],
+                create.snapshot_interval_s,
+                should_stop=ctx.stop_event.is_set,
+                progress=report,
+            )
+        except ScanCancelled:
+            _log.info("playback aborted")
+            return
+
         # Bring the SHDR adapters up FIRST, then start the agent. Ordering matters:
         # the bundled cppagent, when started before any adapter is listening,
         # deterministically fails to (re)connect to the *first-declared* adapter on
@@ -64,7 +93,8 @@ def play_worker(cfg: PlayWorkerConfig, ctx: WorkerContext) -> None:
                     cfg.session_id, f"dataset-player-{d.device_name}"
                 ),
                 snapshot_interval_s=create.snapshot_interval_s,
-            ).open(cfg.dataset_path, d.device_name, False))
+            ).open(cfg.dataset_path, d.device_name, False,
+                   snapshot_index=indexes[d.device_name]))
 
         _log.info("starting agent...")
 
@@ -179,15 +209,18 @@ def play_worker(cfg: PlayWorkerConfig, ctx: WorkerContext) -> None:
             _log.info("playback stopped")
 
     finally:
+        # BaseException: a SIGTERM that interrupts one step (worker_main unwinds the
+        # worker with a BaseException) must not skip the rest, above all agent.stop(),
+        # or the agent process is orphaned still holding its port.
         for p in players:
             try:
                 p.stop()
-            except Exception:
+            except BaseException:
                 pass
         try:
             if agent is not None:
                 agent.stop()
-        except Exception:
+        except BaseException:
             pass
 
 
@@ -274,6 +307,8 @@ class PlayManager(SessionManager):
             "looping": sess.detail.get("looping", sess.config.loop),
             "paused": sess.detail.get("paused", False),
             "position": sess.detail.get("position"),
+            # Only meaningful while starting; the detail key lingers after that.
+            "indexing": sess.detail.get("indexing") if sess.status == "starting" else None,
         }
 
 
