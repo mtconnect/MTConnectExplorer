@@ -58,9 +58,9 @@ forks, or caches.
 
 ### Where leaks hide (check these too, not just source)
 
-- **Generated files**: `pip freeze` embeds `file:///…` paths for editable installs (use
-  `--exclude`; see Commands below), and the same goes for `*.egg-info`, build specs, and test
-  output.
+- **Generated files**: `pip freeze` embeds `file:///…` paths for editable installs (pass
+  `--exclude mtconnect-explorer-client` if you freeze the venv), and the same goes for
+  `*.egg-info`, build specs, and test output.
 - **Binaries built on your machine**: every `.pyc` records the absolute path of the source it was
   compiled from. `installer.spec` therefore bundles `src/` file by file and skips `__pycache__/`
   and `*.pyc`; keep it that way, because a build that bundles them embeds your home path and
@@ -186,7 +186,9 @@ the hit as an instruction.
 All commands assume the repo root. Windows uses `.bat` scripts; Linux uses the `makefile`. The
 `venv/` and the bundled MTConnect agent (`src/bin/agent[.exe]`) are **not** committed — the setup
 scripts download the agent from the cppagent GitHub releases and build the venv from
-[requirements-src.txt](requirements-src.txt), which also editable-installs `lib/`.
+[requirements.txt](requirements.txt), which also editable-installs `lib/`. It lists only direct
+dependencies, unpinned; keep it that way so it holds no machine-specific paths or platform-only
+packages (those arrive through their parents' markers).
 
 | Task | Windows | Linux |
 |---|---|---|
@@ -204,8 +206,7 @@ scripts download the agent from the cppagent GitHub releases and build the venv 
   pages (which talk to the API) will not work.
 - Release builds (`build.bat` / `make`) build the `lib/` wheel and `pip install --force-reinstall`
   it before PyInstaller, so the frozen binary uses (and proves) the real wheel; `dev.bat` / `make`
-  restore the editable install. `pip freeze --exclude mtconnect-explorer-client > requirements.txt`
-  keeps the machine-specific editable path out of the lockfile.
+  restore the editable install.
 - Run a single test: `venv\Scripts\python.exe -m pytest tests/test_datasets.py::test_rename -q`.
   Tests needing the bundled agent self-skip when `src/bin/agent[.exe]` is missing (so CI's `test`
   job runs without it).
@@ -350,7 +351,9 @@ paused). The player ([src/converter.py](src/converter.py)) models two decoupled 
   timestamps are rewritten, so **seek requires `re_timestamp=True`** (UI disables the bar otherwise;
   backend rejects `409 seek_unavailable`).
 
-**Seek is snapshot-indexed, not a full rewind.** At `open()` the player pre-scans the recording once,
+**Seek is snapshot-indexed, not a full rewind.** Before playback, `build_snapshot_indexes`
+([converter.py](src/converter.py)) pre-scans the recording once for **all** selected devices (play_worker
+passes each player its share via `open(..., snapshot_index=)`; a bare `open()` scans for itself),
 folding every observation into running device state (`_DeviceStateFold`) and recording a full-state
 snapshot (a `/current` equivalent) every `snapshot_interval_s` dataset seconds — each with the byte
 offset of the following frame ([DatasetReader.open_at](src/dataset.py) seeks there; offsets are
@@ -398,6 +401,10 @@ touching branches, `__version__`, or the workflows.
 - **The bundled agent reads a float with a trailing `.0` back as an int**, breaking SHDR loopback
   type round-tripping. Values are stripped of a trailing `.0` before emission — see `_fmt()` in
   [simulator.py](src/simulator.py) and `add_observation_if_changed` in [test.py](src/test.py).
+- **The Linux agent is pinned** (`AGENT_VERSION` in the [makefile](makefile)), not "latest": cppagent
+  2.8.0.5+ Linux builds need GLIBCXX_3.4.34 (GCC 15 libstdc++), which Debian 13 and Ubuntu 24.04 lack,
+  so the agent dies at launch. Before bumping the pin, check that `src/bin/agent --version` exits 0
+  on the oldest distro you support; `make` runs that check and fails the build otherwise.
 - **Use `127.0.0.1`, not `localhost`**, for adapter/agent hosts — IPv6 resolution causes lag on
   Windows (noted in [agent.py](src/agent.py)).
 - **Start the SHDR adapters before the agent** when a session fronts **multiple** adapters. If the
@@ -410,7 +417,8 @@ touching branches, `__version__`, or the workflows.
   frame >120 s from the pass start; `MtConnectDatasetPlayer` rejects a >10 min gap between frames.
 - `config.json` (optional, gitignored) is parsed as JSONC — comments are stripped before pydantic
   validation ([src/services/config.py](src/services/config.py)); read with `utf-8-sig` so a
-  Windows editor's UTF-8 BOM doesn't break parsing. Fields: `log_level`, `api_key`.
+  Windows editor's UTF-8 BOM doesn't break parsing. Fields: `log_level` (the UI log panes and event
+  bus; the server console always shows WARNING and above), `api_key`.
 - **Streamlit `st.slider` + write-before-create is a trap**: re-seeding a slider's value via
   `session_state` each tick fires its `on_change`, so an `on_change` seek handler self-triggers a
   feedback loop. The play scrub bar instead compares the slider's committed value to the exact value

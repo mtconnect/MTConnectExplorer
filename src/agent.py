@@ -234,15 +234,20 @@ class Agent:
         self._stdout_thread.start()
         self._stderr_thread.start()
 
-        if os.name != "nt":
-            # Can delete immediately on linux. Can't on Windows because it has files locked.
-            shutil.rmtree(self._temp_dir)
-            self._temp_dir = None
+        # The temp dir is the agent's working directory, so keep it until stop()
+        # removes it: cppagent 2.8 reads its current path during start-up and aborts
+        # ("cannot get current path") if the directory was already deleted, and
+        # Windows keeps the files locked while the agent runs anyway.
 
         # Allow time for the agent to start and load files, or fail and exit.
         timeout_time = time.time() + 5.0
         while time.time() < timeout_time:
             if self._process.poll() is not None:
+                # The caller gets no Agent to stop(), so clean up here.
+                if self._stderr_thread is not None:
+                    self._stderr_thread.join(timeout=1)  # let its last words reach the log
+                shutil.rmtree(self._temp_dir, ignore_errors=True)
+                self._temp_dir = None
                 raise Exception("agent failed to start")
             time.sleep(0.001)
         
@@ -287,8 +292,13 @@ class Agent:
                 proc = psutil.Process(self._process_pid)
                 proc.terminate()
                 proc.wait(timeout=5)
-            except (psutil.NoSuchProcess, psutil.TimeoutExpired):
-                proc.kill()
+            except psutil.NoSuchProcess:
+                pass  # already gone (the usual case)
+            except psutil.TimeoutExpired:
+                try:
+                    proc.kill()
+                except psutil.NoSuchProcess:
+                    pass
             finally:
                 self._process_pid = None
 
@@ -301,4 +311,5 @@ class Agent:
         self._stderr_thread = None
 
         if self._temp_dir is not None:
-            shutil.rmtree(self._temp_dir)
+            shutil.rmtree(self._temp_dir, ignore_errors=True)
+            self._temp_dir = None

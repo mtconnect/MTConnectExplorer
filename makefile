@@ -19,32 +19,37 @@ clean:
 	rm -rf test/
 	rm -rf venv/
 
-# Update venv when pyproject.toml changes
-venv/touchfile: requirements-src.txt
+# Update venv when requirements.txt changes
+venv/touchfile: requirements.txt
 	echo "Setting up virtual environment..."
 #	Create a virtual environment if it doesn't exist
 	test -d venv || python3 -m venv venv
-#	Install package with regular and dev dependencies from pyproject.toml
-	venv/bin/pip install -Ur requirements-src.txt
-#	Signal that venv has been updated due to pyproject.toml change
+#	Install the dependencies (and the editable lib/) from requirements.txt
+	venv/bin/pip install -Ur requirements.txt
+#	Signal that venv has been updated due to a requirements.txt change
 	touch venv/touchfile
-#	Update requirements.txt (exclude the editable lib install - machine-specific path)
-	venv/bin/pip freeze --exclude mtconnect-explorer-client > requirements.txt
+
+# cppagent release bundled as src/bin/agent. Pinned rather than "latest": from 2.8.0.5 the
+# Linux .deb needs GLIBCXX_3.4.34 (GCC 15 libstdc++), which Debian 13 and Ubuntu 24.04 lack,
+# so the agent fails to start. Override with `make AGENT_VERSION=<x.y.z.w>` on a newer distro.
+AGENT_VERSION ?= 2.8.0.4
+AGENT_ARCH ?= $(subst aarch64,arm64,$(subst x86_64,amd64,$(shell uname -m)))
+AGENT_DEB = mtconnect-agent_$(AGENT_VERSION)_$(AGENT_ARCH).deb
 
 src/bin/agent:
-#	Create temporary build directory
-	mkdir -p build
-#	Download the .deb package
-	cd build && \
-		curl -s https://api.github.com/repos/mtconnect/cppagent/releases/latest \
-		| grep "browser_download_url.*\.deb" \
-		| cut -d '"' -f 4 \
-		| xargs curl -LO
-#	Extract deb contents
-	cd build && ar x *.deb && tar -xf data.tar.gz
-#	Create bin directory
+#	Start from an empty temporary build directory
+	rm -rf build && mkdir -p build
+#	Download the .deb for this machine's architecture (-f: fail on HTTP errors)
+	curl -fL -o build/agent.deb \
+		https://github.com/mtconnect/cppagent/releases/download/v$(AGENT_VERSION)/$(AGENT_DEB)
+#	Extract it. dpkg-deb handles any data.tar compression (gz, xz, zst; 2.8 uses zst);
+#	without dpkg-deb, fall back to ar + tar (zst then needs the zstd tool installed)
+	cd build && if command -v dpkg-deb >/dev/null; then dpkg-deb -x agent.deb .; \
+		else ar x agent.deb && tar -xf data.tar.*; fi
 	mkdir -p src/bin
-#	Copy agent to bin
 	cp build/usr/bin/agent src/bin/
-#	Remove temporary build directory
 	rm -rf build/
+#	Fail here, not mid-session, if this system's libraries can't run the agent
+	src/bin/agent --version >/dev/null 2>&1 || { rm -f src/bin/agent; \
+		echo "error: agent $(AGENT_VERSION) can't run here (missing libraries?); try another AGENT_VERSION" >&2; \
+		exit 1; }

@@ -90,6 +90,13 @@ class PlayProgress(BaseModel):
         description="Current playhead in seconds; authoritative while paused (the "
         "frozen value). Null until running.",
     )
+    indexing: Optional[float] = Field(
+        None,
+        ge=0.0,
+        le=1.0,
+        description="Fraction (0-1) of the dataset pre-scanned for the seek index while "
+        "the session is starting. Null once running, or before indexing begins.",
+    )
     server_time: datetime = Field(
         description="Server clock at response time, for client clock-offset correction."
     )

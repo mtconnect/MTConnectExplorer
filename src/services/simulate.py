@@ -141,14 +141,17 @@ def simulate_worker(cfg: SimulateWorkerConfig, ctx: WorkerContext) -> None:
         _log.info("simulation stopped")
 
     finally:
+        # BaseException: a SIGTERM that interrupts one step (worker_main unwinds the
+        # worker with a BaseException) must not skip agent.stop(), or the agent
+        # process is orphaned still holding its port.
         try:
             simulator.stop()
-        except Exception:
+        except BaseException:
             pass
         try:
             if agent is not None:
                 agent.stop()
-        except Exception:
+        except BaseException:
             pass
 
 

@@ -309,6 +309,13 @@ class ShdrAdapter:
         """Close all connections and shut down the server thread."""
         self._running = False
         if self._server_sock:
+            # On Linux, close() alone doesn't wake a thread blocked in accept(), so
+            # the join below would always wait out its timeout; shutdown() does wake
+            # it. (Windows wakes on close() and may reject shutdown() on a listener.)
+            try:
+                self._server_sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
             try:
                 self._server_sock.close()
             except OSError:

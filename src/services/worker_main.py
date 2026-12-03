@@ -2,8 +2,11 @@
 
 Runs the exact same worker function the ThreadHost runs, in its own process:
 config arrives as one JSON line on stdin; ``{"cmd": "stop"}`` on stdin (or
-stdin EOF — the parent died) requests a graceful stop; SIGTERM does the same
-on POSIX. Everything the worker has to say goes to stdout as NDJSON:
+stdin EOF — the parent died) requests a graceful stop. On POSIX, SIGTERM (the
+parent's escalation when a graceful stop times out) and SIGINT (Ctrl+C in the
+terminal reaches the whole process group) stop the worker immediately: the
+worker function unwinds through its finally-teardown, which stops its agent and
+adapters, rather than waiting for its next stop_event check. Everything the worker has to say goes to stdout as NDJSON:
 
     {"type": "log", "level": "INFO", "logger": "src.services.play", "msg": "..."}
     {"type": "status", "status": "running", "error": null, "detail": {...}}
@@ -25,6 +28,12 @@ from .config import load_config
 from .hosts import WORKER_REGISTRY, WorkerContext
 
 _stdout_lock = threading.Lock()
+
+
+class _Terminated(BaseException):
+    """Raised in the main thread by SIGTERM/SIGINT to unwind the worker function.
+    A BaseException, so the worker's ``except Exception`` handlers don't swallow it
+    while its ``finally`` blocks still run."""
 
 
 def _emit(record: Dict[str, Any]) -> None:
@@ -91,20 +100,42 @@ def run_worker(kind: str) -> int:
         stop_event.set()
 
     threading.Thread(target=_watch_stdin, name="stdin-watch", daemon=True).start()
-    try:
-        signal.signal(signal.SIGTERM, lambda *_: stop_event.set())
-    except (ValueError, OSError):
-        pass  # not available on this platform/thread
+
+    # Setting stop_event alone isn't enough: SIGTERM usually follows a graceful
+    # stop that already set it and timed out, because the worker was busy in a
+    # step that doesn't poll it. Raise in the main thread (where the worker runs)
+    # to unwind it now. Raise once: a repeat signal during teardown must not cut
+    # the teardown short.
+    unwind_armed = [False]
+
+    def _on_signal(signum: int, _frame: Any) -> None:
+        stop_event.set()
+        if unwind_armed[0]:
+            unwind_armed[0] = False
+            raise _Terminated(signum)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, _on_signal)
+        except (ValueError, OSError):
+            pass  # not available on this platform/thread
 
     def set_status(status: str, error: Optional[str] = None,
                    detail: Optional[Dict[str, Any]] = None) -> None:
         _emit({"type": "status", "status": status, "error": error, "detail": detail})
 
     error: Optional[str] = None
+    unwind_armed[0] = True
     try:
         fn(config, WorkerContext(stop_event=stop_event, set_status=set_status, commands=commands))
+    except _Terminated as ex:
+        logging.getLogger(__name__).info(
+            f"{kind} worker stopped by {signal.Signals(ex.args[0]).name}"
+        )
     except Exception as ex:
         error = str(ex)
         logging.getLogger(__name__).error(f"{kind} worker error: {ex}")
+    finally:
+        unwind_armed[0] = False
     _emit({"type": "exit", "error": error})
     return 1 if error else 0

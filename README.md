@@ -234,7 +234,8 @@ binary, or the repo root in development). It is parsed as JSONC, so `//` and
 
 ```jsonc
 {
-    // Logging verbosity: debug, info, warning, error, or critical (default: info).
+    // Logging verbosity of the UI log panes and the event API: debug, info, warning,
+    // error, or critical (default: info). The console shows warnings and above.
     "log_level": "info",
 
     // API key accepted in the X-API-Key header. Required to bind a non-local

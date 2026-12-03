@@ -306,7 +306,7 @@ full conflict list, mirroring today's inline messages).
 
 | Endpoint | Effect |
 |---|---|
-| `GET /api/v1/play/sessions/{id}/progress` | Scrub-bar origin: `duration`, `pass_start_epoch`, `looping`, `paused`, `position`, `server_time`. The UI computes the live playhead as `server_time − pass_start_epoch`; while `paused` is true it holds the playhead at `position` instead (the origin stops advancing). |
+| `GET /api/v1/play/sessions/{id}/progress` | Scrub-bar origin: `duration`, `pass_start_epoch`, `looping`, `paused`, `position`, `indexing`, `server_time`. The UI computes the live playhead as `server_time − pass_start_epoch`; while `paused` is true it holds the playhead at `position` instead (the origin stops advancing). `indexing` is the fraction (0–1) of the dataset pre-scanned for the seek index while the session is `starting` (the worker republishes it in `starting` status events at each whole percent), and null otherwise. |
 | `POST /api/v1/play/sessions/{id}/seek` | Body `{"position": <sec>}`. Seek a running playback. Requires re-timestamp mode (`409 seek_unavailable` otherwise); `404`/`409 not_running` as applicable. `204`. |
 | `POST /api/v1/play/sessions/{id}/pause` | Freeze the playhead target (stops it advancing). Works in **any** timestamp mode — unlike seek it does not rewind or re-order data. `409 not_running` if not running. `204`. |
 | `POST /api/v1/play/sessions/{id}/resume` | Resume a paused playback. `409 not_running` if not running. `204`. |

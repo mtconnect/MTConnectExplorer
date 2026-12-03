@@ -580,7 +580,7 @@ Rationale:
 |---|---|
 | `build-linux` | The **complete** Linux release build, via the shared [`build-linux`](.github/actions/build-linux/action.yml) composite action: `make` → binary assertion → third-party notices → `tar.gz` → archive assertions. |
 | `build-windows` | The same for Windows, via [`build-windows`](.github/actions/build-windows/action.yml): `build.bat ci` → `.exe` assertion → notices → `.zip` → archive assertions. |
-| `test` | `pytest tests` against a venv built from `requirements-src.txt`. Tests needing the bundled MTConnect agent binary self-skip when `src/bin/agent` is absent. Not a required status check. |
+| `test` | `pytest tests` against a venv built from `requirements.txt`. Tests needing the bundled MTConnect agent binary self-skip when `src/bin/agent` is absent. Not a required status check. |
 | `version-check` | Always validates that `__version__` parses and is semver. For PRs into `main`, `dev/X.Y` *or* `release/X.Y` it also refuses a version that is already released; for `release/*` it additionally checks the `X.Y` line against the branch (above). |
 
 > **⭐ The gate runs the release build, not a cheaper approximation of it.**

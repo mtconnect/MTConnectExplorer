@@ -78,7 +78,9 @@ def _run_server(host: str, port: int) -> None:
     from .services.config import load_config, setup_logging
 
     config = load_config()
-    setup_logging(config)
+    # The console shows warnings and errors only; the UI log panes (fed by the
+    # event bus) still get config.json's log_level.
+    setup_logging(config, console_level=logging.WARNING)
 
     exposed = host not in _LOCAL_HOSTS
     if exposed and not config.api_key:
